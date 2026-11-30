@@ -385,6 +385,11 @@ textarea{resize:none;min-height:54px}
       </div>
       <div class="hint" id="fRepHint" hidden></div>
     </div>
+    <div class="field" id="trelloRow" hidden>
+      <span class="lbl">Decyzja z Trello</span>
+      <div class="hint">Po odhaczeniu karta trafi do „DO ZROBIENIA OLA”. Zmiany tytułu, notatki i terminu zapiszą się też w Trello.</div>
+      <div class="linkrow"><a id="trelloLink" target="_blank" rel="noopener">Otwórz kartę w Trello ↗</a></div>
+    </div>
     <div class="field">
       <label class="switch" for="fAuto">
         <div><b>Automatyczne przypomnienia</b><span>Dobiorę je do priorytetu i terminu</span></div>
@@ -741,7 +746,7 @@ function cardHTML(t){
     <button class="body" aria-label="Edytuj: ${esc(t.title)}">
       <div class="title">${esc(t.title)}</div>
       ${t.notes ? `<div class="notes">${esc(t.notes)}</div>` : ''}
-      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${rem}${doneTag}</div>
+      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${t.trello ? '<span class="tag">Trello · decyzja</span>' : ''}${rem}${doneTag}</div>
     </button>
     ${t.done ? `<button class="del" aria-label="Usuń">${ICON.trash}</button>` : `<button class="handle" aria-label="Przeciągnij, żeby zmienić kolejność">${ICON.grip}</button>`}
     </div>
@@ -1187,6 +1192,7 @@ function openTask(t, opts={}){
   $('#fDelete').hidden = !t;
   setPrio(t?.priority || 2);
   setRepeat(t?.repeat || '');
+  $('#trelloRow').hidden = !t?.trello; if (t?.trello) $('#trelloLink').href = t.trello.url;
   $('#micHint').className = 'hint'; $('#micHint').textContent = 'Możesz dyktować: użyj mikrofonu na klawiaturze telefonu albo aplikacji do dyktowania, np. Wispr Flow. Napisz np. „pilne, wysłać ofertę do piątku o 12”, a sama rozpoznam priorytet i termin.';
   openSheet($('#taskSheet'));
   if (!t && opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)) { $('#fDeadline').value = opts.date + 'T10:00'; previewRem(); }
