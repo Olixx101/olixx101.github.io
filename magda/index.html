@@ -255,6 +255,7 @@ textarea{resize:none;min-height:54px}
 .prio button[aria-pressed="true"][data-p="1"]{border-color:var(--p1);background:var(--p1-soft);color:var(--p1)}
 .quick{display:flex;gap:6px;flex-wrap:wrap}
 .quick button{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:7px 13px;font-size:13px;font-weight:600;color:var(--ink)}
+.quick button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .switch{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--line)}
 .field > label.switch{text-transform:none;letter-spacing:0;font-size:15px;color:var(--ink);font-weight:400}
 .switch b{display:block;font-weight:600}
@@ -370,6 +371,19 @@ textarea{resize:none;min-height:54px}
         <button type="button" data-q="week">Za tydzień</button>
         <button type="button" data-q="none">Bez terminu</button>
       </div>
+    </div>
+    <div class="field">
+      <span class="lbl">Powtarzaj</span>
+      <div class="quick" id="fRepeat">
+        <button type="button" data-r="" aria-pressed="true">Nie</button>
+        <button type="button" data-r="daily" aria-pressed="false">Codziennie</button>
+        <button type="button" data-r="weekdays" aria-pressed="false">Pn–pt</button>
+        <button type="button" data-r="weekly" aria-pressed="false">Co tydzień</button>
+        <button type="button" data-r="biweekly" aria-pressed="false">Co 2 tygodnie</button>
+        <button type="button" data-r="monthly" aria-pressed="false">Co miesiąc</button>
+        <button type="button" data-r="yearly" aria-pressed="false">Co rok</button>
+      </div>
+      <div class="hint" id="fRepHint" hidden></div>
     </div>
     <div class="field">
       <label class="switch" for="fAuto">
@@ -493,7 +507,43 @@ function load(){
 function persist(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} }
 function save(){ stamp(); persist(); syncSW(); schedulePush(); }
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
-function mk(o){ return Object.assign({id:uid(), title:'', notes:'', priority:2, deadline:null, auto:true, remindAt:null, done:false, doneAt:null, createdAt:Date.now(), order:Date.now()}, o); }
+function mk(o){ return Object.assign({id:uid(), title:'', notes:'', priority:2, deadline:null, auto:true, remindAt:null, repeat:null, done:false, doneAt:null, createdAt:Date.now(), order:Date.now()}, o); }
+
+/* ---------- Zadania cykliczne ---------- */
+const REPEAT = {daily:'codziennie', weekdays:'w dni robocze', weekly:'co tydzień', biweekly:'co 2 tygodnie', monthly:'co miesiąc', yearly:'co rok'};
+const RRULE = {daily:'FREQ=DAILY', weekdays:'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly:'FREQ=WEEKLY', biweekly:'FREQ=WEEKLY;INTERVAL=2', monthly:'FREQ=MONTHLY', yearly:'FREQ=YEARLY'};
+function stepRepeat(d, rep, anchorDay){   // jeden krok do przodu; anchorDay pilnuje np. 31. dnia miesiąca
+  d = new Date(d);
+  if (rep === 'daily') d.setDate(d.getDate()+1);
+  else if (rep === 'weekdays') { do d.setDate(d.getDate()+1); while (d.getDay() === 0 || d.getDay() === 6); }
+  else if (rep === 'weekly') d.setDate(d.getDate()+7);
+  else if (rep === 'biweekly') d.setDate(d.getDate()+14);
+  else if (rep === 'monthly' || rep === 'yearly') {
+    const day = anchorDay || d.getDate(); d.setDate(1);
+    if (rep === 'monthly') d.setMonth(d.getMonth()+1); else d.setFullYear(d.getFullYear()+1);
+    d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth()+1, 0).getDate()));
+  }
+  return d;
+}
+function fitWeekday(d, rep){ d = new Date(d); if (rep === 'weekdays') while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate()+1); return d; }
+// Następny termin: zawsze w przyszłości, więc zaległe zadanie „codziennie” nie mnoży się
+function nextOccurrence(t){
+  const anchor = t.repeatDay || new Date(t.deadline).getDate();
+  let d = stepRepeat(t.deadline, t.repeat, anchor), guard = 0;
+  while (d <= new Date() && guard++ < 2000) d = stepRepeat(d, t.repeat, anchor);
+  return d;
+}
+function spawnNext(t){
+  if (!t.repeat || !t.deadline) return null;
+  const nd = nextOccurrence(t), shift = nd - new Date(t.deadline);
+  const n = mk({title:t.title, notes:t.notes, priority:t.priority, auto:t.auto, repeat:t.repeat, repeatDay:t.repeatDay,
+    deadline: nd.toISOString(), remindAt: t.remindAt ? new Date(+new Date(t.remindAt) + shift).toISOString() : null, order: t.order});
+  S.tasks.push(n); t.nextId = n.id; return n;
+}
+function dropNext(t){   // cofnięcie „zrobione” usuwa kolejne wystąpienie, jeśli nikt go jeszcze nie ruszył
+  if (!t.nextId) return; const i = S.tasks.findIndex(x => x.id === t.nextId && !x.done);
+  if (i >= 0) S.tasks.splice(i, 1); delete t.nextId;
+}
 
 /* ---------- Daty ---------- */
 const WD = ['niedz.','pon.','wt.','śr.','czw.','pt.','sob.'];
@@ -590,6 +640,11 @@ async function syncSW(){
 /* ---------- Rozpoznawanie mowy / tekstu ---------- */
 const DAYS = [['niedziel',0],['poniedział',1],['wtor',2],['środ',3],['czwart',4],['piąt',5],['sobot',6]];
 const MONTHS = ['stycznia','lutego','marca','kwietnia','maja','czerwca','lipca','sierpnia','września','października','listopada','grudnia'];
+function firstOccurrence(rep){   // dziś 18:00, a jeśli już minęło (albo weekend przy „pn–pt”) — najbliższy kolejny termin
+  let d = sod(new Date()); d.setHours(18, 0, 0, 0);
+  if (d < new Date()) d = stepRepeat(d, rep === 'weekdays' ? 'weekdays' : 'daily');
+  return fitWeekday(d, rep).toISOString();
+}
 function parseTask(text){
   let s = ' '+text.trim()+' ', priority = null, day = null, h = null, mi = 0;
   const cut = re => { const m = s.match(re); if (m) s = s.replace(m[0], ' '); return m; };
@@ -600,7 +655,19 @@ function parseTask(text){
   else if (cut(new RegExp('[\\s,]*(średni priorytet|priorytet średni|ze średnim priorytetem|ważne)'+B+'[,:]?','i'))) priority = 2;
 
   const base = sod(new Date());
-  if (cut(new RegExp('\\s(?:na |do )?(dzisiaj|dziś|dzis)'+B,'i'))) day = 0;
+  let repeat = null;
+  if ((m = cut(/\s(?:co|w każd\S*|każd\S*)\s(poniedział\S*|wtor\S*|środ\S*|czwart\S*|piąt\S*|sobot\S*|niedziel\S*)/i))) {
+    repeat = 'weekly'; const w = DAYS.find(([p]) => m[1].toLowerCase().startsWith(p))[1];
+    day = (w - base.getDay() + 7) % 7;
+  }
+  else if (cut(new RegExp('\\s(w dni robocze|w dni powszednie|od poniedziałku do piątku|w tygodniu roboczym)'+B,'i'))) repeat = 'weekdays';
+  else if (cut(new RegExp('\\s(codziennie|co ?dzie[ńn]|każdego dnia|na co dzień)'+B,'i'))) repeat = 'daily';
+  else if (cut(new RegExp('\\s(co (?:dwa|2) tygodnie|raz na dwa tygodnie)'+B,'i'))) repeat = 'biweekly';
+  else if (cut(new RegExp('\\s(co tydzie[ńn]|raz w tygodniu|cotygodniowo|każdego tygodnia)'+B,'i'))) repeat = 'weekly';
+  else if (cut(new RegExp('\\s(co miesiąc|raz w miesiącu|comiesięcznie|każdego miesiąca)'+B,'i'))) repeat = 'monthly';
+  else if (cut(new RegExp('\\s(co ?roku|co rok|raz w roku|corocznie|każdego roku)'+B,'i'))) repeat = 'yearly';
+  if (day !== null) {}
+  else if (cut(new RegExp('\\s(?:na |do )?(dzisiaj|dziś|dzis)'+B,'i'))) day = 0;
   else if (cut(new RegExp('\\s(?:na |do )?pojutrze'+B,'i'))) day = 2;
   else if (cut(new RegExp('\\s(?:na |do )?jutr(?:o|a)'+B,'i'))) day = 1;
   else if ((m = cut(/\s(?:w ciągu |za )(\d+|dwa|trzy|cztery|pięć) dni/i))) { const w={dwa:2,trzy:3,cztery:4,'pięć':5}; day = +m[1] || w[m[1].toLowerCase()]; }
@@ -629,11 +696,13 @@ function parseTask(text){
     if (h === null) { h = 18; mi = 0; }
     d.setHours(h, mi, 0, 0);
     if (day === null && d < new Date()) d.setDate(d.getDate()+1);
-    deadline = d.toISOString();
+    if (repeat && day === 0 && d < new Date()) d.setTime(stepRepeat(d, repeat).getTime());
+    deadline = fitWeekday(d, repeat).toISOString();
   }
+  else if (repeat) deadline = firstOccurrence(repeat);
   let title = s.replace(/\s+/g,' ').replace(/^[\s,.:;-]+|[\s,:;-]+$/g,'').trim();
   title = title.charAt(0).toUpperCase() + title.slice(1);
-  return { title: title || text.trim(), priority, deadline };
+  return { title: title || text.trim(), priority, deadline, repeat };
 }
 
 /* ---------- Render ---------- */
@@ -672,7 +741,7 @@ function cardHTML(t){
     <button class="body" aria-label="Edytuj: ${esc(t.title)}">
       <div class="title">${esc(t.title)}</div>
       ${t.notes ? `<div class="notes">${esc(t.notes)}</div>` : ''}
-      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${rem}${doneTag}</div>
+      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${rem}${doneTag}</div>
     </button>
     ${t.done ? `<button class="del" aria-label="Usuń">${ICON.trash}</button>` : `<button class="handle" aria-label="Przeciągnij, żeby zmienić kolejność">${ICON.grip}</button>`}
     </div>
@@ -737,12 +806,12 @@ function complete(id){
   const el = document.querySelector(`.item[data-id="${id}"]`);
   el && el.classList.add('completing');
   setTimeout(() => {
-    t.done = true; t.doneAt = Date.now(); save(); render(); bump('#cDone');
-    toast('Przeniesiono do „Zrobione”', () => { t.done = false; t.doneAt = null; save(); render(); });
+    t.done = true; t.doneAt = Date.now(); const n = spawnNext(t); save(); render(); bump('#cDone');
+    toast(n ? `Zrobione · następne ${fmtWhen(n.deadline)}` : 'Przeniesiono do „Zrobione”', () => { t.done = false; t.doneAt = null; dropNext(t); save(); render(); });
     closeNotifs(id);
   }, el ? 330 : 0);
 }
-function restore(id){ const t = byId(id); t.done = false; t.doneAt = null; save(); render(); bump('#cTodo'); toast('Wróciło do zrobienia'); }
+function restore(id){ const t = byId(id); t.done = false; t.doneAt = null; dropNext(t); save(); render(); bump('#cTodo'); toast('Wróciło do zrobienia'); }
 function removeTask(id){
   const i = S.tasks.findIndex(t => t.id === id); if (i < 0) return;
   const [t] = S.tasks.splice(i,1); save(); render(); closeNotifs(id);
@@ -1097,6 +1166,13 @@ function attachSheetDrag(sh){
   });
 }
 document.querySelectorAll('.sheet').forEach(attachSheetDrag);
+let fRep = '';
+function setRepeat(r){
+  fRep = r || ''; document.querySelectorAll('#fRepeat button').forEach(b => b.setAttribute('aria-pressed', b.dataset.r === fRep));
+  const h = $('#fRepHint'); h.hidden = !fRep;
+  if (fRep) h.textContent = $('#fDeadline').value ? 'Po odhaczeniu od razu dodam kolejne zadanie z nowym terminem.' : 'Bez deadline’u ustawię pierwszy termin na dziś 18:00.';
+}
+document.querySelectorAll('#fRepeat button').forEach(b => b.onclick = () => setRepeat(b.dataset.r));
 function setPrio(p){ fPrio = p; document.querySelectorAll('#fPrio button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.p === p)); previewRem(); }
 document.querySelectorAll('#fPrio button').forEach(b => b.onclick = () => setPrio(+b.dataset.p));
 
@@ -1110,6 +1186,7 @@ function openTask(t, opts={}){
   $('#fAuto').checked = t ? t.auto : true;
   $('#fDelete').hidden = !t;
   setPrio(t?.priority || 2);
+  setRepeat(t?.repeat || '');
   $('#micHint').className = 'hint'; $('#micHint').textContent = 'Możesz dyktować: użyj mikrofonu na klawiaturze telefonu albo aplikacji do dyktowania, np. Wispr Flow. Napisz np. „pilne, wysłać ofertę do piątku o 12”, a sama rozpoznam priorytet i termin.';
   openSheet($('#taskSheet'));
   if (!t && opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)) { $('#fDeadline').value = opts.date + 'T10:00'; previewRem(); }
@@ -1117,7 +1194,7 @@ function openTask(t, opts={}){
 }
 function formTask(){
   return { id: editing || 'preview', title: $('#fTitle').value.trim(), priority: fPrio, deadline: fromLocalInput($('#fDeadline').value),
-    remindAt: fromLocalInput($('#fRemind').value), auto: $('#fAuto').checked, notes: $('#fNotes').value.trim() };
+    remindAt: fromLocalInput($('#fRemind').value), auto: $('#fAuto').checked, notes: $('#fNotes').value.trim(), repeat: fRep || null };
 }
 function previewRem(){
   const t = formTask(), now = Date.now(), list = reminders(t).filter(r => !r.hidden);
@@ -1128,6 +1205,7 @@ function previewRem(){
   if (t.deadline) $('#gcalLink').href = gcalUrl(t);
 }
 ['#fDeadline','#fRemind','#fAuto','#fTitle'].forEach(s => $(s).addEventListener('input', previewRem));
+$('#fDeadline').addEventListener('input', () => setRepeat(fRep));
 // Tekst wpisany ręcznie też jest analizowany przy zapisie, ale tylko gdy pola są puste
 $('#fQuick').onclick = e => {
   const q = e.target.closest('button')?.dataset.q; if (!q) return;
@@ -1146,7 +1224,10 @@ $('#fSave').onclick = () => {
   if (!f.title) { $('#fTitle').focus(); toast('Wpisz albo podyktuj, co trzeba zrobić'); return; }
   if (!editing && !f.deadline) {   // ostatnia szansa: wyłuskaj termin/priorytet z wpisanego tekstu
     const p = parseTask(f.title); f.title = p.title; f.deadline = p.deadline; if (p.priority && fPrio === 2) f.priority = p.priority;
+    if (p.repeat && !f.repeat) f.repeat = p.repeat;
   }
+  if (f.repeat && !f.deadline) f.deadline = firstOccurrence(f.repeat);
+  if (f.repeat) f.repeatDay = new Date(f.deadline).getDate(); else f.repeatDay = null;
   if (editing) { const t = byId(editing); delete f.id; Object.assign(t, f); delete t.ex; }
   else { delete f.id; S.tasks.push(mk({...f, order: -Date.now()})); }
   save(); closeSheets(); if (tab !== 'cal') tab = 'todo'; render(); bump('#cTodo');
@@ -1162,6 +1243,7 @@ function applyParse(text){
   $('#fTitle').value = p.title;
   if (p.priority) { setPrio(p.priority); found.push('priorytet: '+PRIO[p.priority].toLowerCase()); }
   if (p.deadline) { $('#fDeadline').value = toLocalInput(p.deadline); found.push('termin: '+fmtWhen(p.deadline)); }
+  if (p.repeat) { setRepeat(p.repeat); found.push('powtarzanie: '+REPEAT[p.repeat]); }
   previewRem();
   $('#micHint').className = 'hint live';
   $('#micHint').textContent = found.length ? 'Rozpoznałam ' + found.join(', ') + '. Popraw, jeśli trzeba.' : 'Zapisane. Ustaw priorytet i termin poniżej.';
@@ -1169,14 +1251,14 @@ function applyParse(text){
 // Po wpisaniu (albo podyktowaniu klawiaturą / Wispr Flow) i wyjściu z pola od razu pokazuję, co rozpoznałam
 $('#fTitle').addEventListener('blur', () => {
   const v = $('#fTitle').value.trim(); if (!v || editing) return;
-  const p = parseTask(v); if (p.priority || p.deadline) applyParse(v);
+  const p = parseTask(v); if (p.priority || p.deadline || p.repeat) applyParse(v);
 });
 
 /* ---------- Kalendarz (pewne przypomnienia nawet przy zamkniętej aplikacji) ---------- */
 const icsDate = d => new Date(d).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');
 function gcalUrl(t){
   const s = icsDate(t.deadline), e = icsDate(new Date(t.deadline).getTime()+30*M);
-  return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(t.title)+'&dates='+s+'/'+e+'&details='+encodeURIComponent((t.notes?t.notes+'\n':'')+'Priorytet: '+PRIO[t.priority]);
+  return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(t.title)+'&dates='+s+'/'+e+'&details='+encodeURIComponent((t.notes?t.notes+'\n':'')+'Priorytet: '+PRIO[t.priority])+(t.repeat?'&recur='+encodeURIComponent('RRULE:'+RRULE[t.repeat]):'');
 }
 $('#icsBtn').onclick = () => {
   const t = formTask(); if (!t.deadline || !t.title) return;
@@ -1186,7 +1268,7 @@ $('#icsBtn').onclick = () => {
     return `BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:${t.title}\r\nTRIGGER:${mins>=0?'-':''}PT${Math.abs(mins)}M\r\nEND:VALARM`;
   }).join('\r\n');
   const ics = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//SkinMission Zadania//PL','BEGIN:VEVENT','UID:'+(editing||uid())+'@'+APP,'DTSTAMP:'+icsDate(Date.now()),
-    'DTSTART:'+icsDate(dl),'DTEND:'+icsDate(dl+30*M),'SUMMARY:'+t.title.replace(/[,;]/g,'\\$&'),'DESCRIPTION:Priorytet: '+PRIO[t.priority]+(t.notes?'\\n'+t.notes.replace(/\n/g,'\\n'):''),
+    'DTSTART:'+icsDate(dl),'DTEND:'+icsDate(dl+30*M),...(t.repeat?['RRULE:'+RRULE[t.repeat]]:[]),'SUMMARY:'+t.title.replace(/[,;]/g,'\\$&'),'DESCRIPTION:Priorytet: '+PRIO[t.priority]+(t.notes?'\\n'+t.notes.replace(/\n/g,'\\n'):''),
     alarms || 'BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:'+t.title+'\r\nTRIGGER:-PT30M\r\nEND:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([ics], {type:'text/calendar'})); a.download = 'zadanie.ics';
@@ -1239,7 +1321,7 @@ async function registerPeriodic(){
 /* Akcje z powiadomień (Zrobione / Za godzinę) */
 function handleAction(a, id){
   const t = byId(id); if (!t) return;
-  if (a === 'done' && !t.done) { t.done = true; t.doneAt = Date.now(); save(); render(); toast('Oznaczono jako zrobione'); }
+  if (a === 'done' && !t.done) { t.done = true; t.doneAt = Date.now(); const n = spawnNext(t); save(); render(); toast(n ? 'Zrobione · następne ' + fmtWhen(n.deadline) : 'Oznaczono jako zrobione'); }
   else if (a === 'snooze') { t.remindAt = new Date(Date.now()+H).toISOString(); save(); render(); toast('Przypomnę za godzinę'); }
   else if (a === 'open') openTask(t);
 }
