@@ -88,6 +88,12 @@ header.top{display:flex;align-items:flex-start;justify-content:space-between;gap
 .tabs{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:6px 10px;display:flex;gap:8px;align-items:center}
 .seg{display:flex;background:var(--surface-2);border-radius:999px;padding:4px;gap:4px;flex:1}
 .seg button{flex:1;min-width:0;white-space:nowrap;font-size:14px;border:0;background:transparent;padding:10px 4px;border-radius:999px;font-weight:600;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:6px}
+.seg .st{display:none}
+.seg.four .lt{display:none}.seg.four .st{display:inline}
+.seg.four button{font-size:13px;padding-inline:2px;gap:5px}
+body.trello-mode .trtag{display:none}
+.trello-head{margin:2px 4px 10px;font-size:13px;color:var(--muted);line-height:1.45}
+.trello-head a{color:var(--accent-strong);font-weight:600;text-decoration:none}
 .seg button[aria-selected="true"]{background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
 .count{min-width:22px;padding:1px 7px;border-radius:999px;background:var(--line);color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums}
 .seg button[aria-selected="true"] .count{background:var(--accent);color:var(--accent-ink)}
@@ -313,8 +319,9 @@ textarea{resize:none;min-height:54px}
 
   <nav class="tabs" role="tablist">
     <div class="seg">
-      <button role="tab" id="tabTodo" aria-selected="true">Do zrobienia <span class="count" id="cTodo">0</span></button>
+      <button role="tab" id="tabTodo" aria-selected="true"><span class="lt">Do zrobienia</span><span class="st">Zadania</span> <span class="count" id="cTodo">0</span></button>
       <button role="tab" id="tabDone" aria-selected="false">Zrobione <span class="count" id="cDone">0</span></button>
+      <button role="tab" id="tabTrello" aria-selected="false">Trello <span class="count" id="cTrello">0</span></button>
       <button role="tab" id="tabCal" aria-selected="false">Kalendarz</button>
     </div>
   </nav>
@@ -721,8 +728,12 @@ const ICON = {
 };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+function trelloOpen(){   // najpierw po terminie i najbliższe terminy, potem bez terminu
+  return S.tasks.filter(t => !t.done && t.trello).sort((x,y) => ((x.deadline ? +new Date(x.deadline) : Infinity) - (y.deadline ? +new Date(y.deadline) : Infinity))
+    || (y.priority - x.priority) || (x.createdAt - y.createdAt));
+}
 function sortedTodo(){
-  const a = S.tasks.filter(t => !t.done);
+  const a = S.tasks.filter(t => !t.done && !t.trello);   // decyzje z Trello mają własną zakładkę
   if (S.settings.sort === 'manual') return a.sort((x,y) => x.order - y.order);
   return a.sort((x,y) => (y.priority - x.priority)
     || ((x.deadline ? +new Date(x.deadline) : Infinity) - (y.deadline ? +new Date(y.deadline) : Infinity))
@@ -746,7 +757,7 @@ function cardHTML(t){
     <button class="body" aria-label="Edytuj: ${esc(t.title)}">
       <div class="title">${esc(t.title)}</div>
       ${t.notes ? `<div class="notes">${esc(t.notes)}</div>` : ''}
-      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${t.trello ? '<span class="tag">Trello · decyzja</span>' : ''}${rem}${doneTag}</div>
+      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${t.trello ? '<span class="tag trtag">Trello · decyzja</span>' : ''}${rem}${doneTag}</div>
     </button>
     ${t.done ? `<button class="del" aria-label="Usuń">${ICON.trash}</button>` : `<button class="handle" aria-label="Przeciągnij, żeby zmienić kolejność">${ICON.grip}</button>`}
     </div>
@@ -756,11 +767,13 @@ function render(){
   const now = new Date();
   $('#today').textContent = now.toLocaleDateString('pl-PL',{weekday:'long', day:'numeric', month:'long'});
   const todo = sortedTodo(), done = S.tasks.filter(t => t.done).sort((a,b) => b.doneAt - a.doneAt);
-  $('#cTodo').textContent = todo.length; $('#cDone').textContent = done.length;
+  const tr = trelloOpen();
+  $('#cTodo').textContent = todo.length; $('#cDone').textContent = done.length; $('#cTrello').textContent = tr.length;
+  $('#tabTrello').hidden = !tr.length && tab !== 'trello'; document.querySelector('.seg').classList.toggle('four', !$('#tabTrello').hidden);
 
-  const over = todo.filter(t => t.deadline && new Date(t.deadline) < now).length;
-  const today = todo.filter(t => t.deadline && new Date(t.deadline) >= now && dayDiff(t.deadline) === 0).length;
-  const high = todo.filter(t => t.priority === 3).length;
+  const open = todo.concat(tr), over = open.filter(t => t.deadline && new Date(t.deadline) < now).length;
+  const today = open.filter(t => t.deadline && new Date(t.deadline) >= now && dayDiff(t.deadline) === 0).length;
+  const high = open.filter(t => t.priority === 3).length;
   const chips = [];
   if (over) chips.push(`<span class="chip overdue">${over} po terminie</span>`);
   if (today) chips.push(`<span class="chip today">${today} na dziś</span>`);
@@ -769,8 +782,8 @@ function render(){
   if (typeof syncChip === 'function') { const sc = syncChip(); if (sc) chips.push(sc); }
   $('#summary').innerHTML = chips.join('');
 
-  $('#tabTodo').setAttribute('aria-selected', tab==='todo'); $('#tabDone').setAttribute('aria-selected', tab==='done'); $('#tabCal').setAttribute('aria-selected', tab==='cal');
-  document.body.classList.toggle('cal-mode', tab === 'cal'); $('#cal').hidden = tab !== 'cal';
+  $('#tabTodo').setAttribute('aria-selected', tab==='todo'); $('#tabDone').setAttribute('aria-selected', tab==='done'); $('#tabCal').setAttribute('aria-selected', tab==='cal'); $('#tabTrello').setAttribute('aria-selected', tab==='trello');
+  document.body.classList.toggle('cal-mode', tab === 'cal'); document.body.classList.toggle('trello-mode', tab === 'trello'); $('#cal').hidden = tab !== 'cal';
   $('#sortbar').hidden = tab !== 'todo';
   const manual = S.settings.sort === 'manual';
   $('#sortAuto').setAttribute('aria-pressed', !manual); $('#sortManual').setAttribute('aria-pressed', manual);
@@ -778,6 +791,11 @@ function render(){
 
   const L = $('#list');
   if (tab === 'cal') { renderCal(); return; }
+  if (tab === 'trello') {
+    L.innerHTML = `<li class="trello-head">Karty z listy <b>DECYZJE MAGDY</b>. Po odhaczeniu karta trafia do „DO ZROBIENIA OLA”. <a href="https://trello.com/b/s9BnAnpy" target="_blank" rel="noopener">Tablica w Trello ↗</a></li>`
+      + (tr.length ? tr.map(cardHTML).join('') : `<li class="empty"><strong>Brak decyzji do podjęcia</strong>Gdy zespół doda kartę w Trello, pojawi się tutaj i dostaniesz powiadomienie.</li>`);
+    return;
+  }
   if (tab === 'todo') {
     L.innerHTML = todo.length ? todo.map(cardHTML).join('')
       : `<li class="empty"><strong>Wszystko ogarnięte</strong>Dodaj zadanie przyciskiem na dole albo je podyktuj.</li>`;
@@ -811,7 +829,7 @@ function complete(id){
   const el = document.querySelector(`.item[data-id="${id}"]`);
   el && el.classList.add('completing');
   setTimeout(() => {
-    t.done = true; t.doneAt = Date.now(); const n = spawnNext(t); save(); render(); bump('#cDone');
+    t.done = true; t.doneAt = Date.now(); const n = spawnNext(t); save(); render(); bump('#cDone'); if (t.trello) bump('#cTrello');
     toast(n ? `Zrobione · następne ${fmtWhen(n.deadline)}` : 'Przeniesiono do „Zrobione”', () => { t.done = false; t.doneAt = null; dropNext(t); save(); render(); });
     closeNotifs(id);
   }, el ? 330 : 0);
@@ -842,6 +860,7 @@ $('#list').addEventListener('click', e => {
 $('#tabTodo').onclick = () => { tab='todo'; render(); };
 $('#tabDone').onclick = () => { tab='done'; render(); };
 $('#tabCal').onclick = () => { tab='cal'; render(); };
+$('#tabTrello').onclick = () => { tab='trello'; render(); };
 
 /* ---------- Kalendarz: obłożenie zadaniami ---------- */
 const CAL_ICON = {
