@@ -277,6 +277,7 @@ textarea{resize:none;min-height:54px}
 .btn{flex:1;min-width:120px;padding:14px;border-radius:999px;border:1px solid var(--line);background:var(--bg);font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .btn.danger{color:var(--p3)}
+.btn.done-btn{flex-basis:100%;background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .btn svg{width:16px;height:16px}
 .linkrow{display:flex;gap:8px;flex-wrap:wrap}
 .linkrow a,.linkrow button{font-size:13px;font-weight:600;color:var(--accent-strong);background:var(--accent-soft);border:0;border-radius:999px;padding:8px 12px;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
@@ -420,6 +421,7 @@ textarea{resize:none;min-height:54px}
       </div>
     </div>
     <div class="actions">
+      <button class="btn done-btn" id="fDone" type="button" hidden></button>
       <button class="btn danger" id="fDelete" type="button" hidden>Usuń</button>
       <button class="btn" id="fCancel" type="button">Anuluj</button>
       <button class="btn primary" id="fSave" type="button">Zapisz</button>
@@ -1209,6 +1211,7 @@ function openTask(t, opts={}){
   $('#fRemind').value = toLocalInput(t?.remindAt);
   $('#fAuto').checked = t ? t.auto : true;
   $('#fDelete').hidden = !t;
+  $('#fDone').hidden = !t; if (t) $('#fDone').textContent = t.done ? '↩ Przywróć do zrobienia' : (t.trello ? '✓ Zrobione – przekaż Oli' : '✓ Oznacz jako zrobione');
   setPrio(t?.priority || 2);
   setRepeat(t?.repeat || '');
   $('#trelloRow').hidden = !t?.trello; if (t?.trello) $('#trelloLink').href = t.trello.url;
@@ -1243,6 +1246,13 @@ $('#fQuick').onclick = e => {
   $('#fDeadline').value = toLocalInput(d.toISOString()); previewRem();
 };
 $('#fCancel').onclick = closeSheets;
+$('#fDone').onclick = () => {   // odhaczenie prosto z edycji (zmiany w formularzu też się zapisują)
+  const t = byId(editing); if (!t) return;
+  const f = formTask();
+  if (f.title) { delete f.id; if (f.repeat && !f.deadline) f.deadline = firstOccurrence(f.repeat); f.repeatDay = f.repeat ? new Date(f.deadline).getDate() : null; Object.assign(t, f); delete t.ex; }
+  closeSheets();
+  if (t.done) restore(t.id); else { save(); render(); complete(t.id); }
+};
 $('#fDelete').onclick = () => { const id = editing; closeSheets(); removeTask(id); };
 $('#fSave').onclick = () => {
   const f = formTask();
