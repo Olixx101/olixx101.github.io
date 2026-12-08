@@ -277,6 +277,15 @@ textarea{resize:none;min-height:54px}
 .btn{flex:1;min-width:120px;padding:14px;border-radius:999px;border:1px solid var(--line);background:var(--bg);font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .btn.danger{color:var(--p3)}
+.cmts{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px}
+.cmt{background:var(--surface-2);border-radius:14px;padding:9px 12px;font-size:14px;line-height:1.4;max-width:88%}
+.cmt.me{align-self:flex-end;background:var(--accent-soft)}
+.cmt b{font-size:12px}.cmt small{color:var(--muted);font-size:11px;margin-left:6px}
+.cmt p{margin:3px 0 0;white-space:pre-wrap;word-break:break-word}
+.cmt-form{display:flex;gap:8px;align-items:flex-end}
+.cmt-form textarea{flex:1;min-height:44px;border:1px solid var(--line);border-radius:14px;padding:10px 12px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+.cmt-form .btn{flex:0 0 auto;min-width:0;padding:12px 16px}
+.tag.cm{background:var(--accent);color:var(--accent-ink)}
 .btn.done-btn{flex-basis:100%;background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .btn svg{width:16px;height:16px}
 .linkrow{display:flex;gap:8px;flex-wrap:wrap}
@@ -397,6 +406,12 @@ textarea{resize:none;min-height:54px}
       <span class="lbl">Decyzja z Trello</span>
       <div class="hint">Po odhaczeniu karta trafi do „DO ZROBIENIA OLA”. Zmiany tytułu, notatki i terminu zapiszą się też w Trello.</div>
       <div class="linkrow"><a id="trelloLink" target="_blank" rel="noopener">Otwórz kartę w Trello ↗</a></div>
+      <span class="lbl" style="margin-top:14px">Komentarze</span>
+      <div class="cmts" id="cmts"></div>
+      <div class="cmt-form">
+        <textarea id="cmtText" rows="2" placeholder="Odpowiedz zespołowi…"></textarea>
+        <button type="button" class="btn primary" id="cmtSend">Wyślij</button>
+      </div>
     </div>
     <div class="field">
       <label class="switch" for="fAuto">
@@ -759,7 +774,7 @@ function cardHTML(t){
     <button class="body" aria-label="Edytuj: ${esc(t.title)}">
       <div class="title">${esc(t.title)}</div>
       ${t.notes ? `<div class="notes">${esc(t.notes)}</div>` : ''}
-      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${t.trello ? '<span class="tag trtag">Trello · decyzja</span>' : ''}${rem}${doneTag}</div>
+      <div class="meta"><span class="tag p${t.priority}">${PRIO[t.priority]}</span>${dl}${t.repeat && !t.done ? `<span class="tag">↻ ${REPEAT[t.repeat]}</span>` : ''}${t.trello ? '<span class="tag trtag">Trello · decyzja</span>' : ''}${t.cm ? `<span class="tag cm">💬 ${t.cm} ${t.cm === 1 ? 'nowy komentarz' : 'nowe komentarze'}</span>` : ''}${rem}${doneTag}</div>
     </button>
     ${t.done ? `<button class="del" aria-label="Usuń">${ICON.trash}</button>` : `<button class="handle" aria-label="Przeciągnij, żeby zmienić kolejność">${ICON.grip}</button>`}
     </div>
@@ -1214,7 +1229,7 @@ function openTask(t, opts={}){
   $('#fDone').hidden = !t; if (t) $('#fDone').textContent = t.done ? '↩ Przywróć do zrobienia' : (t.trello ? '✓ Zrobione – przekaż Oli' : '✓ Oznacz jako zrobione');
   setPrio(t?.priority || 2);
   setRepeat(t?.repeat || '');
-  $('#trelloRow').hidden = !t?.trello; if (t?.trello) $('#trelloLink').href = t.trello.url;
+  $('#trelloRow').hidden = !t?.trello; if (t?.trello) { $('#trelloLink').href = t.trello.url; $('#cmtText').value = ''; loadComments(t); if (t.cm) { t.cm = 0; save(); render(); } }
   $('#micHint').className = 'hint'; $('#micHint').textContent = 'Możesz dyktować: użyj mikrofonu na klawiaturze telefonu albo aplikacji do dyktowania, np. Wispr Flow. Napisz np. „pilne, wysłać ofertę do piątku o 12”, a sama rozpoznam priorytet i termin.';
   openSheet($('#taskSheet'));
   if (!t && opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)) { $('#fDeadline').value = opts.date + 'T10:00'; previewRem(); }
@@ -1246,6 +1261,25 @@ $('#fQuick').onclick = e => {
   $('#fDeadline').value = toLocalInput(d.toISOString()); previewRem();
 };
 $('#fCancel').onclick = closeSheets;
+/* ---------- Komentarze z Trello ---------- */
+async function loadComments(t, op = 'comments', text = ''){
+  const box = $('#cmts');
+  if (!sb || !user) { box.innerHTML = '<p class="hint">Zaloguj się (Ustawienia → Synchronizacja), żeby widzieć komentarze.</p>'; return false; }
+  if (op === 'comments') box.innerHTML = '<p class="hint">Wczytuję komentarze…</p>';
+  const { data, error } = await sb.functions.invoke('trello-decyzje', { body: { op, cardId: t.trello.id, text } });
+  if (editing !== t.id) return true;   // okno zamknięte w międzyczasie
+  if (error || !data?.comments) { box.innerHTML = '<p class="hint">Nie udało się wczytać komentarzy. Sprawdź internet albo otwórz kartę w Trello.</p>'; return false; }
+  box.innerHTML = data.comments.length ? data.comments.map(c => `<div class="cmt${c.who === 'Magda' ? ' me' : ''}"><b>${esc(c.who)}</b><small>${esc(fmtWhen(c.at))}</small><p>${esc(c.text)}</p></div>`).join('')
+    : '<p class="hint">Brak komentarzy. Napisz pierwsza — zespół zobaczy to w Trello.</p>';
+  return true;
+}
+$('#cmtSend').onclick = async () => {
+  const t = byId(editing), txt = $('#cmtText').value.trim(); if (!t?.trello || !txt) return;
+  const b = $('#cmtSend'); b.disabled = true; b.textContent = '…';
+  const ok = await loadComments(t, 'reply', txt);
+  b.disabled = false; b.textContent = 'Wyślij';
+  if (ok) { $('#cmtText').value = ''; toast('Wysłano do Trello'); } else toast('Nie wysłano — spróbuj jeszcze raz');
+};
 $('#fDone').onclick = () => {   // odhaczenie prosto z edycji (zmiany w formularzu też się zapisują)
   const t = byId(editing); if (!t) return;
   const f = formTask();
